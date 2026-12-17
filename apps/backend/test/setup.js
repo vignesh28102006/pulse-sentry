@@ -16,16 +16,30 @@ export const PATIENT_3 = '33333333-3333-4333-8333-333333333333'; // caregiver Ra
 /** Starts the real Python risk engine on a test port. */
 export async function startRiskEngine() {
   const proc = spawn(process.env.PYTHON || 'python', ['-m', 'uvicorn', 'app.main:app', '--port', '8711', '--log-level', 'warning'],
-    { cwd: path.join(ROOT, 'apps/risk-engine'), stdio: 'ignore' });
-  for (let i = 0; i < 60; i += 1) {
-    try {
-      const res = await fetch('http://127.0.0.1:8711/health');
-      if (res.ok) return () => proc.kill();
-    } catch { /* not up yet */ }
-    await new Promise((r) => setTimeout(r, 250));
+    { cwd: path.join(ROOT, 'apps/risk-engine'), stdio: ['ignore', 'ignore', 'inherit'] });
+  let launchError;
+  proc.once('error', (error) => { launchError = error; });
+  const deadline = Date.now() + 15_000;
+
+  try {
+    while (Date.now() < deadline) {
+      if (launchError) throw new Error('Unable to launch the test risk engine', { cause: launchError });
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        throw new Error('The test risk engine exited before becoming ready');
+      }
+      try {
+        const res = await fetch('http://127.0.0.1:8711/health', {
+          signal: AbortSignal.timeout(500),
+        });
+        if (res.ok && proc.exitCode === null) return () => proc.kill();
+      } catch { /* not up yet */ }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error('The test risk engine did not respond within 15 seconds');
+  } catch (error) {
+    if (proc.pid) proc.kill();
+    throw error;
   }
-  proc.kill();
-  throw new Error('risk engine did not start (is Python + requirements installed?)');
 }
 
 const NORMAL = { heart_rate: 78, spo2: 97, respiratory_rate: 16, temperature: 36.8, systolic_bp: 122, diastolic_bp: 78 };
